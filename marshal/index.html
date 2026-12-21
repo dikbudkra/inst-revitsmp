@@ -271,7 +271,7 @@
           <span class="px-2.5 py-0.5 rounded-full text-[10px] uppercase tracking-wider ${badge}">${status}</span>
           ${r.nama ? `<span class="text-[11px] text-slate-700 font-semibold truncate max-w-[170px]" title="${safeNama}">${safeNama}</span>` : ''}
           
-          <div class="flex gap-1.5 mt-1">
+          <div class="flex flex-wrap items-center justify-center gap-1.5 mt-1">
             ${isSelesai && r.pdf_link ? `
               <a href="${escapeHtml(r.pdf_link)}" target="_blank" rel="noopener" class="text-[10px] bg-blue-600 hover:bg-blue-700 text-white px-2.5 py-1 rounded-md transition font-semibold shadow-sm">
                 Buka PDF
@@ -285,6 +285,13 @@
               <span class="text-[10px] text-slate-400 italic">Belum mengisi</span>
             `)}
           </div>
+          ${r.scan_pdf_link ? `
+            <a href="${escapeHtml(r.scan_pdf_link)}" target="_blank" rel="noopener" class="w-full text-center text-[10px] bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 rounded-md transition font-semibold shadow-sm flex items-center justify-center gap-1">
+              <span>✅</span> Buka PDF Scan
+            </a>
+          ` : (isSelesai ? `
+            <span class="text-[10px] text-slate-400 italic">Belum upload scan</span>
+          ` : '')}
         </div>
       `;
     }

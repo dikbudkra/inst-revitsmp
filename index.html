@@ -520,6 +520,26 @@
                 <button onclick="downloadRolePdf('${roleKey}')" class="w-full py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition">
                   <span>📥</span> Download Ulang PDF
                 </button>
+                <input type="file" id="scanInput_${roleKey}" accept="application/pdf,.pdf" class="hidden" onchange="handleScanFileSelected('${roleKey}', this)">
+                ${rData.scan_pdf_link ? `
+                  <div class="pt-1.5 border-t border-slate-100 space-y-1.5">
+                    <div class="flex items-center justify-center gap-1 text-[11px] font-semibold text-emerald-700 bg-emerald-50/70 border border-emerald-200/80 rounded-lg py-1">
+                      <span>✅</span> Scan Bertanda Tangan Terunggah
+                    </div>
+                    <div class="grid grid-cols-2 gap-1.5">
+                      <a href="${rData.scan_pdf_link}" target="_blank" rel="noopener" class="py-1.5 bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 transition">
+                        <span>📄</span> Lihat Scan
+                      </a>
+                      <button onclick="triggerScanUpload('${roleKey}')" class="py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 rounded-lg text-[11px] font-semibold flex items-center justify-center gap-1 transition">
+                        <span>🔄</span> Ganti PDF
+                      </button>
+                    </div>
+                  </div>
+                ` : `
+                  <button onclick="triggerScanUpload('${roleKey}')" class="w-full py-2 bg-amber-50 hover:bg-amber-100 text-amber-700 border border-dashed border-amber-300 rounded-lg text-xs font-semibold flex items-center justify-center gap-1.5 transition">
+                    <span>📤</span> Upload PDF Scan (Maks. 2,5 MB)
+                  </button>
+                `}
               ` : ''}
             </div>
           </div>
@@ -548,6 +568,108 @@
         window.open(url, '_blank');
       } else {
         Swal.fire('Dokumen Belum Tersedia', 'Belum ada file PDF yang tersimpan untuk peran ini.', 'info');
+      }
+    }
+
+    // --- UPLOAD PDF SCAN BERTANDA TANGAN (MAKS. 2,5 MB) ---
+    const MAX_SCAN_SIZE_BYTES = Math.floor(2.5 * 1024 * 1024);
+    const SCAN_FILE_PREFIX = {
+      KS: 'Kepala Sekolah',
+      Bendahara: 'Bendahara',
+      P2SP: 'P2SP'
+    };
+
+    function triggerScanUpload(roleKey) {
+      const inputEl = document.getElementById(`scanInput_${roleKey}`);
+      if (inputEl) inputEl.click();
+    }
+
+    function readFileAsBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = String(reader.result || '');
+          const commaIdx = result.indexOf(',');
+          resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result);
+        };
+        reader.onerror = () => reject(new Error('Gagal membaca file PDF.'));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function handleScanFileSelected(roleKey, inputEl) {
+      const file = inputEl.files && inputEl.files[0];
+      inputEl.value = '';
+      if (!file) return;
+
+      const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+      if (!isPdf) {
+        return Swal.fire('Format Tidak Didukung', 'Harap pilih file berformat PDF (.pdf).', 'warning');
+      }
+
+      if (file.size > MAX_SCAN_SIZE_BYTES) {
+        const sizeMb = (file.size / (1024 * 1024)).toFixed(2);
+        return Swal.fire(
+          'Ukuran File Terlalu Besar',
+          `Ukuran file Anda <b>${sizeMb} MB</b>, melebihi batas maksimal <b>2,5 MB</b>.<br><span class="text-xs text-slate-500">Silakan kompres file PDF terlebih dahulu lalu unggah kembali.</span>`,
+          'warning'
+        );
+      }
+
+      const prefix = SCAN_FILE_PREFIX[roleKey] || roleKey;
+      const cleanSchool = String(sessionData.nama_sekolah || '')
+        .replace(/[\\/:*?"<>|]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      const targetName = `${prefix} ${cleanSchool}.pdf`;
+      const sizeLabel = file.size >= 1024 * 1024
+        ? `${(file.size / (1024 * 1024)).toFixed(2)} MB`
+        : `${Math.max(1, Math.round(file.size / 1024))} KB`;
+      const isReplace = Boolean(sessionData.roles && sessionData.roles[roleKey] && sessionData.roles[roleKey].scan_pdf_link);
+
+      const confirm = await Swal.fire({
+        title: isReplace ? 'Ganti PDF Scan?' : 'Unggah PDF Scan?',
+        html: `File akan disimpan ke Google Drive sebagai:<br><b class="text-slate-800">${targetName}</b><br><span class="text-xs text-slate-500 mt-1 block">File dipilih: ${file.name} (${sizeLabel})${isReplace ? '<br>File scan lama akan digantikan secara otomatis.' : ''}</span>`,
+        icon: 'question',
+        showCancelButton: true,
+        confirmButtonText: isReplace ? 'Ya, Ganti & Unggah' : 'Ya, Unggah PDF',
+        cancelButtonText: 'Batal',
+        confirmButtonColor: '#f59e0b'
+      });
+      if (!confirm.isConfirmed) return;
+
+      Swal.fire({
+        title: 'Mengunggah PDF Scan...',
+        html: `<span class="text-xs text-slate-500">Menyimpan <b>${targetName}</b> ke Google Drive...</span>`,
+        allowOutsideClick: false,
+        didOpen: () => Swal.showLoading()
+      });
+
+      try {
+        const base64Pdf = await readFileAsBase64(file);
+        const res = await reqGAS({
+          action: 'uploadScanResponden',
+          npsn: sessionData.npsn,
+          role: roleKey,
+          pdfBase64: base64Pdf,
+          namaSekolah: sessionData.nama_sekolah
+        });
+
+        if (res && res.status === 'success') {
+          if (!sessionData.roles[roleKey]) sessionData.roles[roleKey] = {};
+          sessionData.roles[roleKey].scan_pdf_link = res.scan_pdf_link;
+          renderRoleCards();
+          await Swal.fire({
+            title: 'PDF Scan Berhasil Diunggah!',
+            html: `Berkas <b>${res.file_name || targetName}</b> telah tersimpan di Google Drive.`,
+            icon: 'success',
+            confirmButtonText: 'OK'
+          });
+        } else {
+          Swal.fire('Gagal Mengunggah', (res && res.message) || 'Terjadi kesalahan saat mengunggah file.', 'error');
+        }
+      } catch (err) {
+        Swal.fire('Error Upload', err.message || 'Gagal memproses file PDF.', 'error');
       }
     }
 

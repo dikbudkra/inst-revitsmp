@@ -2,10 +2,18 @@ const SPREADSHEET_ID = '1fE1o0UUBWv7Y2vmGMnoHUNpDECWX8cnem8Nf9VeIHTA';
 const FOLDER_ID = '1WfP5M3aT015folKfB5PYh6xfmPnytL3A';
 const SLIDE_TEMPLATE_ID = '1419udWjSUMZ65OnBjarFRYoVshLPVMedoCU9VAZIBWI';
 
+const SCAN_FOLDER_IDS = {
+  KS: '1Re7fytnHEazs_Pc3vRFVfl4rZrd04AXx',
+  Bendahara: '1d9y8JvaG6AqNN-W1eVJrVk1vaJNh159k',
+  P2SP: '1xG-ks27xFhbRDRGIMWeyHC_2GqZ5IAte'
+};
+
+const MAX_SCAN_PDF_BYTES = Math.floor(2.5 * 1024 * 1024); // 2.5 MB
+
 const ROLE_COLS = {
-  KS: { nama: 5, nip: 6, draft: 7, pdf: 8, time: 9, label: 'Kepala Sekolah' },
-  Bendahara: { nama: 10, nip: 11, draft: 12, pdf: 13, time: 14, label: 'Bendahara' },
-  P2SP: { nama: 15, nip: null, draft: 16, pdf: 17, time: 18, label: 'Ketua P2SP' }
+  KS: { nama: 5, nip: 6, draft: 7, pdf: 8, time: 9, scanPdf: 19, label: 'Kepala Sekolah', scanPrefix: 'Kepala Sekolah' },
+  Bendahara: { nama: 10, nip: 11, draft: 12, pdf: 13, time: 14, scanPdf: 20, label: 'Bendahara', scanPrefix: 'Bendahara' },
+  P2SP: { nama: 15, nip: null, draft: 16, pdf: 17, time: 18, scanPdf: 21, label: 'Ketua P2SP', scanPrefix: 'P2SP' }
 };
 
 const DEFAULT_INDIKATOR = [
@@ -29,6 +37,7 @@ function doPost(e) {
     if (action === 'saveDraftResponden') return handleSaveDraftResponden(params.npsn, params.role, params.nama, params.nip, params.draftJson);
     if (action === 'generateCover') return handleGenerateCover(params.namaSekolah);
     if (action === 'finalizeResponden') return handleFinalizeResponden(params.npsn, params.role, params.nama, params.nip, params.draftJson, params.pdfBase64, params.namaSekolah);
+    if (action === 'uploadScanResponden') return handleUploadScanResponden(params.npsn, params.role, params.pdfBase64, params.namaSekolah);
     
     // Admin (Marshal)
     if (action === 'loginAdmin') return handleLoginAdmin(params.username, params.password);
@@ -65,7 +74,8 @@ function setupSpreadsheet() {
     'Username', 'NPSN', 'Nama_Sekolah', 'Status Sekolah',
     'KS_Nama', 'KS_NIP', 'KS_Draft', 'KS_PDF', 'KS_Timestamp',
     'Bendahara_Nama', 'Bendahara_NIP', 'Bendahara_Draft', 'Bendahara_PDF', 'Bendahara_Timestamp',
-    'P2SP_Nama', 'P2SP_Draft', 'P2SP_PDF', 'P2SP_Timestamp'
+    'P2SP_Nama', 'P2SP_Draft', 'P2SP_PDF', 'P2SP_Timestamp',
+    'KS_Scan_PDF', 'Bendahara_Scan_PDF', 'P2SP_Scan_PDF'
   ];
   sheetSekolah.getRange(1, 1, 1, headers.length).setValues([headers]);
   sheetSekolah.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#f1f5f9');
@@ -215,6 +225,7 @@ function handleLoginSekolah(username, npsn) {
               nip: row[5] || '',
               draft: row[6] || '{}',
               pdf_link: row[7] || '',
+              scan_pdf_link: row[18] || '',
               timestamp: row[8] || '',
               status: row[7] ? 'Selesai' : (row[6] ? 'Draf' : 'Belum')
             },
@@ -223,6 +234,7 @@ function handleLoginSekolah(username, npsn) {
               nip: row[10] || '',
               draft: row[11] || '{}',
               pdf_link: row[12] || '',
+              scan_pdf_link: row[19] || '',
               timestamp: row[13] || '',
               status: row[12] ? 'Selesai' : (row[11] ? 'Draf' : 'Belum')
             },
@@ -231,6 +243,7 @@ function handleLoginSekolah(username, npsn) {
               nip: '',
               draft: row[15] || '{}',
               pdf_link: row[16] || '',
+              scan_pdf_link: row[20] || '',
               timestamp: row[17] || '',
               status: row[16] ? 'Selesai' : (row[15] ? 'Draf' : 'Belum')
             }
@@ -303,6 +316,110 @@ function handleFinalizeResponden(npsn, role, nama, nip, draftJson, pdfBase64, na
   });
 }
 
+function ensureScanHeaders(sheet) {
+  const scanHeaders = ['KS_Scan_PDF', 'Bendahara_Scan_PDF', 'P2SP_Scan_PDF'];
+  const headerRange = sheet.getRange(1, 19, 1, 3);
+  const currentVals = headerRange.getValues()[0];
+  let needsUpdate = false;
+  for (let i = 0; i < scanHeaders.length; i++) {
+    if (!currentVals[i]) {
+      currentVals[i] = scanHeaders[i];
+      needsUpdate = true;
+    }
+  }
+  if (needsUpdate) {
+    headerRange.setValues([currentVals]).setFontWeight('bold').setBackground('#f1f5f9');
+  }
+}
+
+function extractDriveFileId(url) {
+  if (!url) return null;
+  const s = String(url);
+  const m1 = s.match(/\/d\/([a-zA-Z0-9_-]+)/);
+  if (m1) return m1[1];
+  const m2 = s.match(/[?&]id=([a-zA-Z0-9_-]+)/);
+  return m2 ? m2[1] : null;
+}
+
+function handleUploadScanResponden(npsn, role, pdfBase64, namaSekolah) {
+  const cfg = ROLE_COLS[role];
+  const targetFolderId = SCAN_FOLDER_IDS[role];
+  if (!cfg || !targetFolderId) {
+    return responseJSON({ status: 'error', message: 'Role tidak valid.' });
+  }
+  if (!pdfBase64) {
+    return responseJSON({ status: 'error', message: 'File PDF tidak ditemukan.' });
+  }
+
+  const decodedBytes = Utilities.base64Decode(pdfBase64);
+  if (decodedBytes.length > MAX_SCAN_PDF_BYTES) {
+    return responseJSON({ status: 'error', message: 'Ukuran file melebihi batas maksimal 2,5 MB.' });
+  }
+
+  const sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName('Data_Sekolah');
+  const data = sheet.getDataRange().getValues();
+
+  let rowIdx = -1;
+  let sheetNamaSekolah = '';
+  let existingScanLink = '';
+  for (let i = 1; i < data.length; i++) {
+    if (String(data[i][1]).trim() === String(npsn).trim()) {
+      rowIdx = i + 1;
+      sheetNamaSekolah = data[i][2] || '';
+      existingScanLink = data[i][cfg.scanPdf - 1] || '';
+      break;
+    }
+  }
+  if (rowIdx === -1) {
+    return responseJSON({ status: 'error', message: 'NPSN sekolah tidak ditemukan.' });
+  }
+
+  ensureScanHeaders(sheet);
+
+  const rawSchoolName = String(namaSekolah || sheetNamaSekolah || npsn)
+    .replace(/[\\/:*?"<>|]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  const fileName = `${cfg.scanPrefix} ${rawSchoolName}.pdf`;
+
+  const folder = DriveApp.getFolderById(targetFolderId);
+
+  // Hapus/trash file scan lama agar tidak duplikat di folder Drive
+  const oldFileId = extractDriveFileId(existingScanLink);
+  if (oldFileId) {
+    try {
+      DriveApp.getFileById(oldFileId).setTrashed(true);
+    } catch (e) {
+      Logger.log('Info trash file lama by ID: ' + e.message);
+    }
+  }
+  try {
+    const existingFiles = folder.getFilesByName(fileName);
+    while (existingFiles.hasNext()) {
+      existingFiles.next().setTrashed(true);
+    }
+  } catch (e) {
+    Logger.log('Info trash file lama by name: ' + e.message);
+  }
+
+  const blob = Utilities.newBlob(decodedBytes, 'application/pdf', fileName);
+  const file = folder.createFile(blob);
+
+  try {
+    file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (e) {
+    Logger.log('Gagal set sharing scan PDF: ' + e.message);
+  }
+
+  sheet.getRange(rowIdx, cfg.scanPdf).setValue(file.getUrl());
+
+  return responseJSON({
+    status: 'success',
+    scan_pdf_link: file.getUrl(),
+    file_name: fileName
+  });
+}
+
 // --- LOGIKA ADMIN MARSHAL ---
 function handleLoginAdmin(username, password) {
   const sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName('Data_Admin');
@@ -331,6 +448,7 @@ function handleAdminList() {
         nip: row[5] || '',
         status: row[7] ? 'Selesai' : (row[6] ? 'Draf' : 'Belum Mengisi'),
         pdf_link: row[7] || '',
+        scan_pdf_link: row[18] || '',
         draft_json: row[6] || '{}'
       },
       bendahara: {
@@ -338,12 +456,14 @@ function handleAdminList() {
         nip: row[10] || '',
         status: row[12] ? 'Selesai' : (row[11] ? 'Draf' : 'Belum Mengisi'),
         pdf_link: row[12] || '',
+        scan_pdf_link: row[19] || '',
         draft_json: row[11] || '{}'
       },
       p2sp: {
         nama: row[14] || '',
         status: row[16] ? 'Selesai' : (row[15] ? 'Draf' : 'Belum Mengisi'),
         pdf_link: row[16] || '',
+        scan_pdf_link: row[20] || '',
         draft_json: row[15] || '{}'
       }
     });
