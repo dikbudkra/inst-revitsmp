@@ -124,10 +124,10 @@
           
           <div id="modalNipContainer">
             <div class="flex justify-between items-center mb-1.5">
-              <label class="block text-xs font-semibold text-slate-700">NIP Responden (18 Digit) <span class="text-rose-500">*</span></label>
+              <label id="modalNipLabel" class="block text-xs font-semibold text-slate-700">NIP Responden (18 Digit) <span class="text-rose-500">*</span></label>
               <span class="text-[10px] text-slate-500 font-mono" id="modalNipCounter">0/18</span>
             </div>
-            <input type="text" id="modalNipInput" placeholder="18 digit angka NIP" maxlength="18" inputmode="numeric" oninput="this.value = this.value.replace(/\D/g, '').slice(0, 18); document.getElementById('modalNipCounter').innerText = this.value.length + '/18';" class="w-full px-4 py-2.5 rounded-lg bg-slate-50 border border-slate-300 focus:border-amber-500 focus:bg-white focus:outline-none text-slate-900 text-sm placeholder-slate-400 font-mono tracking-wider transition">
+            <input type="text" id="modalNipInput" placeholder="18 digit angka NIP" maxlength="18" inputmode="numeric" oninput="handleNipInput(this)" class="w-full px-4 py-2.5 rounded-lg bg-slate-50 border border-slate-300 focus:border-amber-500 focus:bg-white focus:outline-none text-slate-900 text-sm placeholder-slate-400 font-mono tracking-wider transition">
           </div>
         </div>
 
@@ -673,6 +673,31 @@
       }
     }
 
+    // --- HELPER STATUS SEKOLAH (NEGERI / SWASTA) ---
+    function isSekolahSwasta() {
+      const status = String((sessionData && sessionData.status_sekolah) || '').trim().toLowerCase();
+      if (status) return status.includes('swasta');
+      const nama = String((sessionData && sessionData.nama_sekolah) || '').trim().toLowerCase();
+      return nama !== '' && !/(negeri|\bsmp\s*n\b|\bsmpn\b)/i.test(nama);
+    }
+
+    function handleNipInput(el) {
+      const counter = document.getElementById('modalNipCounter');
+      if (isSekolahSwasta()) {
+        const trimmed = el.value.trim();
+        if (trimmed === '-') {
+          el.value = '-';
+          counter.innerText = 'Opsional (-)';
+        } else {
+          el.value = el.value.replace(/\D/g, '').slice(0, 18);
+          counter.innerText = el.value ? `${el.value.length}/18` : 'Opsional';
+        }
+      } else {
+        el.value = el.value.replace(/\D/g, '').slice(0, 18);
+        counter.innerText = `${el.value.length}/18`;
+      }
+    }
+
     // --- INTERAKSI KARTU RESPONDEN ---
     function handleRoleCardClick(roleKey) {
       currentRole = roleKey;
@@ -685,9 +710,25 @@
         document.getElementById('modalRoleTitle').innerText = `Identitas ${ROLE_METADATA[roleKey].label}`;
         document.getElementById('modalNamaInput').value = rData.nama || '';
         
+        const swasta = isSekolahSwasta();
         const nipInput = document.getElementById('modalNipInput');
-        nipInput.value = (rData.nip || '').replace(/\D/g, '').slice(0, 18);
-        document.getElementById('modalNipCounter').innerText = nipInput.value.length + '/18';
+        const nipLabel = document.getElementById('modalNipLabel');
+        const nipCounter = document.getElementById('modalNipCounter');
+        const rawNip = String(rData.nip || '').trim();
+
+        if (swasta) {
+          nipLabel.innerHTML = 'NIP Responden <span class="text-slate-400 font-normal">(Opsional / isi - jika tidak ada)</span>';
+          nipInput.placeholder = 'Kosongkan, isi -, atau 18 digit NIP';
+          nipInput.setAttribute('inputmode', 'text');
+          nipInput.value = (rawNip === '-') ? '-' : rawNip.replace(/\D/g, '').slice(0, 18);
+          nipCounter.innerText = nipInput.value === '-' ? 'Opsional (-)' : (nipInput.value ? `${nipInput.value.length}/18` : 'Opsional');
+        } else {
+          nipLabel.innerHTML = 'NIP Responden (18 Digit) <span class="text-rose-500">*</span>';
+          nipInput.placeholder = '18 digit angka NIP';
+          nipInput.setAttribute('inputmode', 'numeric');
+          nipInput.value = rawNip.replace(/\D/g, '').slice(0, 18);
+          nipCounter.innerText = `${nipInput.value.length}/18`;
+        }
         
         document.getElementById('modalNipContainer').classList.toggle('hidden', roleKey === 'P2SP');
         document.getElementById('identitasModal').classList.remove('hidden');
@@ -704,8 +745,14 @@
 
       if (!nama) return Swal.fire('Nama Diperlukan', 'Harap isi Nama Lengkap Responden.', 'warning');
       if (currentRole !== 'P2SP') {
-        if (!nip || nip.length !== 18 || !/^\d{18}$/.test(nip)) {
-          return Swal.fire('NIP Tidak Valid', 'NIP harus berupa angka tepat 18 digit.', 'warning');
+        if (isSekolahSwasta()) {
+          if (nip && nip !== '-' && !/^\d{18}$/.test(nip)) {
+            return Swal.fire('NIP Tidak Valid', 'Untuk SMP Swasta, NIP boleh dikosongkan, diisi "-", atau diisi tepat 18 digit angka.', 'warning');
+          }
+        } else {
+          if (!nip || nip.length !== 18 || !/^\d{18}$/.test(nip)) {
+            return Swal.fire('NIP Tidak Valid', 'NIP harus berupa angka tepat 18 digit.', 'warning');
+          }
         }
       }
 
@@ -744,7 +791,7 @@
       const roleLabel = ROLE_METADATA[currentRole].label;
       document.getElementById('activeRoleBadge').innerText = roleLabel;
       document.getElementById('sidebarRespondenNama').innerText = nama || '-';
-      document.getElementById('sidebarRespondenNip').innerText = (currentRole !== 'P2SP' && nip) ? `NIP. ${nip}` : '';
+      document.getElementById('sidebarRespondenNip').innerText = (currentRole !== 'P2SP') ? `NIP. ${nip || '-'}` : '';
 
       const banner = document.getElementById('readOnlyBanner');
       const rData = sessionData.roles[currentRole] || {};
@@ -1312,7 +1359,7 @@
         const roleLabel = ROLE_METADATA[currentRole].label;
         const namaSekolah = sanitizePdfText(sessionData.nama_sekolah);
         const namaResponden = sanitizePdfText(rData.nama);
-        const nipResponden = (currentRole !== 'P2SP' && rData.nip) ? `NIP. ${sanitizePdfText(rData.nip)}` : '';
+        const nipResponden = (currentRole !== 'P2SP') ? `NIP. ${sanitizePdfText(rData.nip || '-')}` : '';
 
         const sigBoxX = 360;
         let sigY = curY - 35;
